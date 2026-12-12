@@ -1,0 +1,225 @@
+# superproxy
+
+`superproxy` is a local credential-injecting HTTP proxy for AI agents, indexers,
+and sandboxed containers. You keep API keys and cloud credentials on the host;
+untrusted code or containers talk to `superproxy` without credentials and
+never see the underlying secrets.
+
+---
+
+## Why `superproxy`?
+
+- **Keys stay out of containers and agent prompts**: Secrets live only in the
+  proxy's environment.
+- **Zero-trust header & redirect handling**: Client headers are stripped by
+  default, redirects are not followed (except same-origin hops on Hugging Face),
+  and upstream responses are scrubbed if an error echoes a key.
+- **Read-only by default for cloud storage**: S3, R2, and GCS allow only `GET`
+  and `HEAD` unless you explicitly whitelist write targets via
+  `SUPERPROXY_RW_URLS`.
+- **Two ways to use it**: Run it as a standalone CLI server (`superproxy` /
+  `python3 -m superproxy`) or embed it in Python (`SuperProxy` /
+  `create_default_proxy`).
+
+---
+
+## Installation
+
+```bash
+pip install superproxy
+```
+
+With optional cloud storage signers:
+
+```bash
+pip install "superproxy[s3]"    # AWS S3 / Cloudflare R2 (SigV4 via botocore)
+pip install "superproxy[gcs]"   # Google Cloud Storage (OAuth2 via google-auth)
+pip install "superproxy[all]"   # Both S3/R2 and GCS
+```
+
+---
+
+## Quick Start (Standalone CLI)
+
+Export the keys for the services you want to enable and start `superproxy`:
+
+```bash
+OPENROUTER_API_KEY="sk-or-..." \
+SERPER_API_KEY="..." \
+HF_TOKEN="hf_..." \
+superproxy
+```
+
+Or run directly from a checkout without installing:
+
+```bash
+SUPERPROXY_BIND=0.0.0.0 SUPERPROXY_PORT=9400 \
+PYTHONPATH=/path/to/superproxy python3 -m superproxy
+```
+
+Providers whose environment variables are missing are disabled at startup with
+a warning and return `404` if called; all other configured providers keep
+working.
+
+Check which handlers are active for your current environment:
+
+```bash
+superproxy --list-handlers
+```
+
+Query the health endpoint at runtime:
+
+```bash
+curl http://127.0.0.1:9400/healthz
+# {"handlers": ["hf", "openrouter", "serper"]}
+```
+
+---
+
+## Using with Docker Containers
+
+When running sandboxed code inside Docker:
+
+1. Bind `superproxy` on `0.0.0.0` (non-loopback bindings automatically enforce
+   `is_allowed_client_ip`, allowing only `127.0.0.1`/`::1` and private Docker
+   bridge subnets `10.x`, `172.16-31.x`, `192.168.x`):
+
+   ```bash
+   SUPERPROXY_BIND=0.0.0.0 SUPERPROXY_PORT=9400 superproxy
+   ```
+
+2. On Linux, pass `--add-host=host.docker.internal:host-gateway` to `docker run`
+   and point container SDKs at `http://host.docker.internal:9400/<service>`:
+
+   ```bash
+   docker run --rm \
+     --add-host=host.docker.internal:host-gateway \
+     -e OPENAI_BASE_URL=http://host.docker.internal:9400/openai \
+     -e OPENAI_API_KEY=dummy \
+     -e HF_ENDPOINT=http://host.docker.internal:9400/hf \
+     my-sandbox-image
+   ```
+
+   *(Most SDKs require a non-empty dummy key like `OPENAI_API_KEY=dummy` client-side;
+   `superproxy` strips it and injects the real key.)*
+
+---
+
+## Using as a Python Module
+
+```python
+from superproxy import create_default_proxy
+
+with create_default_proxy() as proxy:
+  print("Listening at:", proxy.url)  # http://127.0.0.1:<ephemeral_port>
+
+  # Ready-to-use env vars for Docker containers (OPENAI_BASE_URL, HF_ENDPOINT, etc.)
+  container_env = proxy.get_container_env(host_name="host.docker.internal")
+
+  # All active secret strings (>= 4 chars) for scrubbing container stdout/stderr
+  secrets = proxy.get_redaction_patterns()
+```
+
+You can also pass `rw_urls`, `bind_host="0.0.0.0"`, or `port=0` (ephemeral port),
+or manage the lifecycle manually with `proxy.start()` and `proxy.stop()`.
+
+---
+
+## Supported Services & Usage Examples
+
+### LLM APIs
+
+| Route | Required Env Var | Upstream | Allowed Paths / Methods | Container Env Var |
+| :--- | :--- | :--- | :--- | :--- |
+| `/openrouter` | `OPENROUTER_API_KEY` | `https://openrouter.ai/api/v1` | `chat/completions` (`POST`), `embeddings` (`POST`), `models` (`GET`) | `OPENROUTER_BASE_URL` |
+| `/openai` | `OPENAI_API_KEY` | `https://api.openai.com/v1` | `chat/completions`, `responses`, `embeddings` (`POST`), `models` (`GET`); optional leading `v1/` stripped | `OPENAI_BASE_URL` |
+| `/anthropic` | `ANTHROPIC_API_KEY` | `https://api.anthropic.com` | Any path (`GET`, `POST`) | `ANTHROPIC_BASE_URL` |
+
+Example with `openai` Python SDK:
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:9400/openai", api_key="dummy")
+resp = client.chat.completions.create(
+  model="gpt-4o-mini",
+  messages=[{"role": "user", "content": "Hello"}],
+)
+```
+
+### Search & Scraping APIs
+
+| Route | Required Env Var | Auth Injection | Allowed Paths / Methods |
+| :--- | :--- | :--- | :--- |
+| `/serper` | `SERPER_API_KEY` | `X-API-KEY` header | `search` (`POST`) |
+| `/tavily` | `TAVILY_API_KEY` | `api_key` field in JSON body | `search` (`POST`) |
+| `/brave` | `BRAVE_API_KEY` | `X-Subscription-Token` header | `res/search`, `res/suggest` (`GET`) |
+| `/brightdata` | `BRIGHTDATA_API_KEY` | `Authorization: Bearer` | `request` (`POST`) |
+
+```bash
+curl -s http://127.0.0.1:9400/tavily/search \
+  -H "Content-Type: application/json" \
+  -d '{"query": "python httpx streaming"}'
+```
+
+### Model Hub & Cloud Storage
+
+| Route | Required Env Vars | Allowed Methods | Container Env Var |
+| :--- | :--- | :--- | :--- |
+| `/hf` | `HF_TOKEN` or `HUGGING_FACE_HUB_TOKEN` | `GET`, `HEAD` | `HF_ENDPOINT` |
+| `/r2` | `CLOUDFLARE_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | `GET`, `HEAD` (+ writes if allowed) | `AWS_ENDPOINT_URL_S3` |
+| `/s3` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` (optional `AWS_DEFAULT_REGION`) | `GET`, `HEAD` (+ writes if allowed) | `AWS_ENDPOINT_URL` |
+| `/gcs` | `GOOGLE_APPLICATION_CREDENTIALS` or `ENABLE_GCS_PROXY=1` | `GET`, `HEAD` (+ writes if allowed) | `STORAGE_EMULATOR_HOST` |
+
+### Developer & Experiment Tracking
+
+| Route | Required Env Vars | Allowed Methods | Container Env Var |
+| :--- | :--- | :--- | :--- |
+| `/github` | `GITHUB_TOKEN` or `GH_TOKEN` | `GET`, `HEAD` | `GITHUB_API_URL` |
+| `/wandb` | `WANDB_API_KEY` | `GET`, `POST`, `HEAD` | `WANDB_BASE_URL` |
+
+---
+
+## Write Access Policy (`SUPERPROXY_RW_URLS`)
+
+By default, `/s3`, `/r2`, and `/gcs` are **read-only** (`GET`, `HEAD`). To allow
+`PUT`, `POST`, or `DELETE` to specific buckets or prefixes, set
+`--rw-urls` or `SUPERPROXY_RW_URLS` (also honors `CHATTY_RW_URLS`) to a
+semicolon-separated list of glob patterns:
+
+```bash
+SUPERPROXY_RW_URLS="s3://my-outputs/*;r2://scratch-bucket/runs/*;gs://my-gcs-bucket/artifacts/*" \
+superproxy
+```
+
+Any write targeting a bucket or path not matching the whitelist returns `403`.
+
+---
+
+## CLI Options & Environment Variables
+
+| CLI Flag | Environment Variable | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--bind` | `SUPERPROXY_BIND` | `127.0.0.1` | Interface to bind (`0.0.0.0` for Docker) |
+| `--port` | `SUPERPROXY_PORT` | `9400` | Port to listen on |
+| `--rw-urls` | `SUPERPROXY_RW_URLS` | *(empty)* | Semicolon-separated write-whitelist globs |
+| `--log-level` | `SUPERPROXY_LOG_LEVEL` | `info` | `spam`, `verbose`, `debug0..3`, `debug`, `info`, `warning`, `error` |
+| `--log-file` | `SUPERPROXY_LOG_FILE` | *(none)* | Optional log file path in addition to stderr |
+| `--list-handlers` | — | `false` | Print enabled/disabled handlers and exit |
+| — | `SUPERPROXY_CONNECT_TIMEOUT_S` | per-handler (`10.0`) | Override upstream connect/pool timeout (seconds) |
+| — | `SUPERPROXY_READ_TIMEOUT_S` | per-handler (`30.0`–`300.0`) | Override upstream read/write timeout (seconds) |
+
+---
+
+## Troubleshooting
+
+- **`404 {"error": "not found"}`**: Either the handler is disabled (missing env
+  var), the route path/method is not in its allowlist, or a JSON body-injecting
+  route (`tavily`) received invalid JSON. Run `superproxy --list-handlers` or
+  `GET /healthz` to verify enabled handlers.
+- **`403 {"error": "write access denied by policy"}`**: A write (`PUT`/`POST`/`DELETE`)
+  was sent to `/s3`, `/r2`, or `/gcs` without a matching rule in `SUPERPROXY_RW_URLS`.
+- **`403 {"error": "access denied: client IP not allowed"}`**: `superproxy` is bound
+  to a non-loopback address and received a request from a non-private IP.
+- **`502 {"error": "upstream unreachable"}`**: Upstream connection, TLS, or timeout
+  failure. Check network connectivity or increase `SUPERPROXY_READ_TIMEOUT_S`.

@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "superproxy"
+version = "0.2.0"
+description = "Auth-injecting HTTP proxy for LLM, search, and cloud storage APIs: keys stay in the proxy, clients need none"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+dependencies = [
+  "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+s3 = ["botocore>=1.30"]
+gcs = ["google-auth>=2.0"]
+all = ["botocore>=1.30", "google-auth>=2.0"]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+superproxy = "superproxy.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["superproxy*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
