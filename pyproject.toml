@@ -13,6 +13,11 @@ dependencies = [
   "httpx>=0.27",
 ]
 
+[project.urls]
+Homepage = "https://github.com/davidel/superproxy"
+Repository = "https://github.com/davidel/superproxy"
+Issues = "https://github.com/davidel/superproxy/issues"
+
 [project.optional-dependencies]
 s3 = ["botocore>=1.30"]
 gcs = ["google-auth>=2.0"]
