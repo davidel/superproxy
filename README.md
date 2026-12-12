@@ -1,5 +1,14 @@
 # superproxy
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/davidel/superproxy/main/assets/LOGO.png" alt="superproxy" width="600">
+</p>
+
+[![CI](https://github.com/davidel/superproxy/actions/workflows/ci.yml/badge.svg)](https://github.com/davidel/superproxy/actions/workflows/ci.yml)
+[![PyPI version](https://img.shields.io/pypi/v/superproxy.svg)](https://pypi.org/project/superproxy/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
+
 `superproxy` is a local credential-injecting HTTP proxy for AI agents, indexers,
 and sandboxed containers. You keep API keys and cloud credentials on the host;
 untrusted code or containers talk to `superproxy` without credentials and
