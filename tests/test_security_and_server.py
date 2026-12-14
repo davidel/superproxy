@@ -1,6 +1,9 @@
 """End-to-end security and server lifecycle tests against MockTransport."""
 
 import json
+import socket
+import threading
+import time
 
 import httpx
 
@@ -159,3 +162,41 @@ def test_cli_list_handlers(capsys, monkeypatch):
   assert rc == 0
   out = capsys.readouterr().out
   assert "enabled:  openai" in out
+
+
+def test_client_disconnect_does_not_print_traceback(capsys):
+  client_closed = threading.Event()
+  handler_done = threading.Event()
+
+  def _slow_factory(request):
+    client_closed.wait(timeout=2.0)
+    try:
+      return _key_echo_factory(request)
+    finally:
+      handler_done.set()
+
+  transport = _CapturingTransport(_slow_factory)
+  client = httpx.Client(transport=transport, follow_redirects=False)
+  with create_default_proxy(env={"TAVILY_API_KEY": "tv-tavily-secret"}, client=client) as proxy:
+    body = b'{"query": "python"}'
+    req = (
+      f"POST /tavily/search HTTP/1.1\r\n"
+      f"Host: 127.0.0.1:{proxy.port}\r\n"
+      f"Content-Type: application/json\r\n"
+      f"Content-Length: {len(body)}\r\n"
+      f"\r\n"
+    ).encode("ascii") + body
+
+    with socket.create_connection(("127.0.0.1", proxy.port), timeout=2.0) as sock:
+      sock.sendall(req)
+    client_closed.set()
+    assert handler_done.wait(timeout=2.0)
+    time.sleep(0.05)
+
+    captured = capsys.readouterr()
+    assert "BrokenPipeError" not in captured.err
+    assert "Exception occurred during processing of request" not in captured.err
+
+    # Proxy remains healthy for subsequent requests
+    resp = httpx.post(f"{proxy.url}/tavily/search", json={"query": "after-disconnect"})
+    assert resp.status_code == 200

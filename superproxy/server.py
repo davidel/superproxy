@@ -110,12 +110,15 @@ class SuperProxyHandler(BaseHTTPRequestHandler):
 
   def _send_json(self, status: int, payload: dict) -> None:
     body = json.dumps(payload).encode("utf-8")
-    self.send_response(status)
-    self.send_header("Content-Type", "application/json")
-    self.send_header("Content-Length", str(len(body)))
-    self.end_headers()
-    if self.command != "HEAD":
-      self.wfile.write(body)
+    try:
+      self.send_response(status)
+      self.send_header("Content-Type", "application/json")
+      self.send_header("Content-Length", str(len(body)))
+      self.end_headers()
+      if self.command != "HEAD":
+        self.wfile.write(body)
+    except (BrokenPipeError, ConnectionResetError):
+      logger.debug("client disconnected while sending %d JSON response", status)
 
   def _handle_request(self, method: str) -> None:
     proxy: "SuperProxy" = getattr(self.server, "superproxy", None)
@@ -219,6 +222,15 @@ class SuperProxyHandler(BaseHTTPRequestHandler):
     except httpx.HTTPError as exc:
       logger.warning("upstream %s/%s failed: %s", handler_name, subpath, exc.__class__.__name__)
       self._send_json(502, {"error": "upstream unreachable"})
+      return
+    except (BrokenPipeError, ConnectionResetError):
+      logger.debug(
+        "%s/%s %s client disconnected after %.1fms",
+        handler_name,
+        subpath,
+        method,
+        (time.monotonic() - started) * 1000.0,
+      )
       return
 
     logger.info(
