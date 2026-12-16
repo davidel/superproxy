@@ -14,7 +14,7 @@ import httpx
 
 import superproxy.handlers
 from superproxy.auth import JsonBodyKeyProvider, SigV4AuthProvider
-from superproxy.handler import Handler, build_registry
+from superproxy.handler import BadRequestError, Handler, build_registry
 from superproxy.policy import (
   BoundedStream,
   RWUrlFilter,
@@ -163,9 +163,13 @@ class SuperProxyHandler(BaseHTTPRequestHandler):
 
     content_len = int(self.headers.get("Content-Length", "0") or "0")
     content_type = self.headers.get("Content-Type")
-    needs_buffered_body = isinstance(handler.auth_provider, JsonBodyKeyProvider) or (
-      isinstance(handler.auth_provider, SigV4AuthProvider)
-      and not handler.auth_provider.use_unsigned_payload
+    needs_buffered_body = (
+      isinstance(handler.auth_provider, JsonBodyKeyProvider)
+      or (
+        isinstance(handler.auth_provider, SigV4AuthProvider)
+        and not handler.auth_provider.use_unsigned_payload
+      )
+      or handler.needs_buffered_body(method, subpath, content_type)
     )
 
     body_bytes: Optional[bytes] = None
@@ -187,6 +191,9 @@ class SuperProxyHandler(BaseHTTPRequestHandler):
         content_type=content_type,
         client_headers=client_headers,
       )
+    except BadRequestError as exc:
+      self._send_json(400, {"error": str(exc)})
+      return
     except ValueError:
       self._send_json(404, {"error": "not found"})
       return

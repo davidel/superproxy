@@ -8,6 +8,10 @@ from superproxy.policy import RWUrlFilter
 _REGISTRY: Dict[str, type] = {}
 
 
+class BadRequestError(Exception):
+  """Raised when an incoming request fails handler-level validation."""
+
+
 def register(handler_cls):
   """Class decorator to register a handler by NAME."""
   name = handler_cls.NAME
@@ -130,6 +134,20 @@ class Handler:
       return True
     return self.rw_filter.is_write_allowed(f"/{self.NAME}", f"/{subpath}" if subpath else "/", self.UPSTREAM)
 
+  def needs_buffered_body(self, method: str, path: str, content_type: Optional[str]) -> bool:
+    """Return True if this handler needs the request body buffered before forwarding."""
+    return False
+
+  def transform_body(
+    self,
+    method: str,
+    path: str,
+    body: Optional[bytes],
+    content_type: Optional[str],
+  ) -> Optional[bytes]:
+    """Optionally transform the buffered request body before auth signing."""
+    return body
+
   def build_upstream_request(
     self,
     method: str,
@@ -153,6 +171,7 @@ class Handler:
           headers[k] = v
 
     headers = self.auth_provider.clean_headers(headers)
+    body = self.transform_body(method, clean_path, body, content_type)
     extra_headers, content_override = self.auth_provider.transform_body(body, content_type)
     headers.update(extra_headers)
     if (body is not None or content_override is not None) and "Content-Type" not in headers:

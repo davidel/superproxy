@@ -156,6 +156,21 @@ resp = client.chat.completions.create(
 )
 ```
 
+#### Inline Model Parameters (`model@VAR[=VALUE]:...`)
+
+For `/openrouter` and `/openai` (`chat/completions` and `responses` `POST` JSON requests), `superproxy` can parse parameter overrides appended to the `model` string, strip the `@...` suffix before forwarding, and inject the corresponding fields into the request body (overriding any matching body fields):
+
+```python
+model="deepseek/deepseek-v4-flash:floor@reasoning=high:temp=0.2"
+```
+
+- **Syntax:** `base_model@VAR[=VALUE]:...` (bare `VAR` without `=VALUE` defaults to `true`; values are parsed as `bool`, `int`, `float`, or `str`).
+- **Common aliases:** `temp` → `temperature`; other `key=value` pairs (e.g. `top_p`, `seed`, `max_tokens`) are set on the JSON payload.
+- **Provider / endpoint routing:**
+  - `/openrouter` (`chat/completions`): `reasoning=high` → `{"reasoning": {"effort": "high"}}`, `reasoning` / `reasoning=true|false` → `{"reasoning": {"enabled": ...}}`, `reasoning=2048` → `{"reasoning": {"max_tokens": 2048}}`.
+  - `/openai` (`chat/completions`): `reasoning=high` → `{"reasoning_effort": "high"}` (`true` → `"medium"`, `false` → `"none"`).
+  - `/openai` (`responses`): `reasoning=high` → `{"reasoning": {"effort": "high"}}`, `max_tokens` → `max_output_tokens`.
+
 ### Search & Scraping APIs
 
 | Route | Required Env Var | Auth Injection | Allowed Paths / Methods |
