@@ -77,6 +77,41 @@ def _iter_bounded(stream: BoundedStream, chunk_size: int = 65536) -> Iterable[by
     yield chunk
 
 
+def _iter_chunked(rfile) -> Iterable[bytes]:
+  """Yield decoded bytes from an HTTP/1.1 Transfer-Encoding: chunked stream."""
+  while True:
+    line = rfile.readline(65536)
+    if not line:
+      break
+    size_token = line.split(b";", 1)[0].strip()
+    if not size_token:
+      continue
+    chunk_size = int(size_token, 16)
+    if chunk_size == 0:
+      while True:
+        trailer = rfile.readline(65536)
+        if not trailer or trailer in (b"\r\n", b"\n"):
+          break
+      break
+    remaining = chunk_size
+    while remaining > 0:
+      data = rfile.read(min(remaining, 65536))
+      if not data:
+        raise EOFError("unexpected EOF in chunked request body")
+      remaining -= len(data)
+      yield data
+    crlf = rfile.read(2)
+    if crlf != b"\r\n":
+      if crlf == b"\n":
+        continue
+      raise ValueError("missing CRLF after chunk data")
+
+
+def _read_chunked_body(rfile) -> bytes:
+  """Buffer a full HTTP/1.1 Transfer-Encoding: chunked request body."""
+  return b"".join(_iter_chunked(rfile))
+
+
 class ThreadingSuperProxyServer(socketserver.ThreadingMixIn, HTTPServer):
   daemon_threads = True
   allow_reuse_address = True
@@ -161,6 +196,8 @@ class SuperProxyHandler(BaseHTTPRequestHandler):
       self._send_json(403, {"error": "write access denied by policy"})
       return
 
+    transfer_encoding = self.headers.get("Transfer-Encoding", "").lower()
+    is_chunked = "chunked" in transfer_encoding
     content_len = int(self.headers.get("Content-Length", "0") or "0")
     content_type = self.headers.get("Content-Type")
     needs_buffered_body = (
@@ -174,7 +211,17 @@ class SuperProxyHandler(BaseHTTPRequestHandler):
 
     body_bytes: Optional[bytes] = None
     body_stream: Optional[BoundedStream] = None
-    if content_len > 0:
+    chunked_stream: Optional[Iterable[bytes]] = None
+    if is_chunked:
+      if needs_buffered_body:
+        try:
+          body_bytes = _read_chunked_body(self.rfile)
+        except (ValueError, EOFError) as exc:
+          self._send_json(400, {"error": f"invalid chunked body: {exc}"})
+          return
+      else:
+        chunked_stream = _iter_chunked(self.rfile)
+    elif content_len > 0:
       bounded = BoundedStream(self.rfile, content_len)
       if needs_buffered_body:
         body_bytes = bounded.read()
@@ -204,6 +251,11 @@ class SuperProxyHandler(BaseHTTPRequestHandler):
         up_headers["Content-Type"] = content_type
       request_content = _iter_bounded(body_stream)
       sent_bytes = content_len
+    elif chunked_stream is not None:
+      if content_type and "Content-Type" not in up_headers:
+        up_headers["Content-Type"] = content_type
+      request_content = chunked_stream
+      sent_bytes = 0
     else:
       request_content = up_content
       sent_bytes = len(up_content) if up_content else 0

@@ -42,6 +42,7 @@ def test_all_thirteen_handlers_enable_with_env():
     "s3",
     "gcs",
     "github",
+    "github-git",
     "wandb",
   }
   assert enabled["s3"].UPSTREAM == "https://s3.eu-west-1.amazonaws.com"
@@ -80,3 +81,4 @@ def test_fallback_env_vars_for_hf_and_github():
   })
   assert "hf" in enabled
   assert "github" in enabled
+  assert "github-git" in enabled
