@@ -73,16 +73,34 @@ def test_json_body_key_provider():
 
 def test_sigv4_auth_provider():
   pytest.importorskip("botocore")
+  empty_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   provider = SigV4AuthProvider(
     access_key="AKIAEXAMPLEKEY123",
     secret_key="SKIAEXAMPLESECRETKEY456",
     service="s3",
     region="us-east-1",
   )
-  headers = provider.get_headers("GET", "https://s3.amazonaws.com/my-bucket/file.txt")
-  assert "Host" in headers
-  assert headers["Authorization"].startswith("AWS4-HMAC-SHA256")
-  assert "AKIAEXAMPLEKEY123" in headers["Authorization"]
+  for method in ("GET", "HEAD", "DELETE"):
+    headers = provider.get_headers(method, "https://s3.amazonaws.com/my-bucket/file.txt")
+    assert "Host" in headers
+    assert headers["Authorization"].startswith("AWS4-HMAC-SHA256")
+    assert "AKIAEXAMPLEKEY123" in headers["Authorization"]
+    assert headers.get("X-Amz-Content-SHA256") == empty_sha256
+    assert "x-amz-content-sha256" in headers["Authorization"]
+
+  put_headers = provider.get_headers("PUT", "https://s3.amazonaws.com/my-bucket/file.txt")
+  assert put_headers.get("X-Amz-Content-SHA256") == "UNSIGNED-PAYLOAD"
+  assert "x-amz-content-sha256" in put_headers["Authorization"]
+
+  signed_provider = SigV4AuthProvider(
+    access_key="AKIAEXAMPLEKEY123",
+    secret_key="SKIAEXAMPLESECRETKEY456",
+    service="s3",
+    region="auto",
+    use_unsigned_payload=False,
+  )
+  signed_put = signed_provider.get_headers("PUT", "https://acct.r2.cloudflarestorage.com/bucket/k", body=b"hello")
+  assert signed_put.get("X-Amz-Content-SHA256") == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
   assert set(provider.get_secrets()) == {"AKIAEXAMPLEKEY123", "SKIAEXAMPLESECRETKEY456"}
 
 

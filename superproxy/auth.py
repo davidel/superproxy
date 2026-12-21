@@ -150,15 +150,18 @@ class SigV4AuthProvider(AuthProvider):
     try:
       import botocore.auth
       import botocore.awsrequest
+      import botocore.config
       import botocore.credentials
 
       creds = botocore.credentials.Credentials(ak, sk)
-      signer = botocore.auth.SigV4Auth(creds, self.service, self.region)
+      signer_cls = botocore.auth.S3SigV4Auth if self.service == "s3" else botocore.auth.SigV4Auth
+      signer = signer_cls(creds, self.service, self.region)
       parsed = urllib.parse.urlparse(url)
       headers = {"Host": parsed.netloc}
 
       is_write_method = method.upper() in {"PUT", "POST", "PATCH"}
-      if self.use_unsigned_payload and (body is not None or is_write_method):
+      use_unsigned = self.use_unsigned_payload and (body is not None or is_write_method)
+      if use_unsigned:
         headers["x-amz-content-sha256"] = "UNSIGNED-PAYLOAD"
         sign_data = None
       else:
@@ -170,6 +173,8 @@ class SigV4AuthProvider(AuthProvider):
         headers=headers,
         data=sign_data,
       )
+      if use_unsigned:
+        aws_request.context["client_config"] = botocore.config.Config(s3={"payload_signing_enabled": False})
       signer.add_auth(aws_request)
       return dict(aws_request.headers)
     except Exception as exc:
