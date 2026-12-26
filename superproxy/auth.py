@@ -112,7 +112,7 @@ class JsonBodyKeyProvider(AuthProvider):
 
 
 class SigV4AuthProvider(AuthProvider):
-  """Signs S3/R2 requests dynamically using AWS Signature Version 4 (SigV4)."""
+  """Signs AWS/R2 requests dynamically using AWS Signature Version 4 (SigV4)."""
 
   SIGV4_STALE_HEADERS = frozenset({
     "authorization",
@@ -128,23 +128,65 @@ class SigV4AuthProvider(AuthProvider):
     service: str = "s3",
     region: str = "auto",
     use_unsigned_payload: bool = True,
+    session_token: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    dynamic_region_from_host: bool = False,
   ):
     self._access_key = access_key
     self._secret_key = secret_key
+    self._session_token = session_token
+    self._profile_name = profile_name
     self.service = service
     self.region = region
     self.use_unsigned_payload = use_unsigned_payload
+    self.dynamic_region_from_host = dynamic_region_from_host
 
-  def _get_credentials(self) -> Tuple[str, str]:
-    ak = self._access_key or os.environ.get("AWS_ACCESS_KEY_ID") or os.environ.get("R2_ACCESS_KEY_ID") or ""
-    sk = self._secret_key or os.environ.get("AWS_SECRET_ACCESS_KEY") or os.environ.get("R2_SECRET_ACCESS_KEY") or ""
-    return ak.strip(), sk.strip()
+  def _get_credentials(self) -> Tuple[str, str, Optional[str]]:
+    if self._access_key and self._secret_key:
+      return self._access_key.strip(), self._secret_key.strip(), (self._session_token.strip() if self._session_token else None)
+    if self._profile_name:
+      try:
+        import botocore.session
+
+        session = botocore.session.Session(profile=self._profile_name)
+        creds = session.get_credentials()
+        if creds is not None:
+          frozen = creds.get_frozen_credentials()
+          return frozen.access_key or "", frozen.secret_key or "", frozen.token
+      except Exception as exc:
+        logger.warning("Failed to load AWS profile %r: %s", self._profile_name, exc)
+      return "", "", None
+    ak = os.environ.get("AWS_ACCESS_KEY_ID") or os.environ.get("R2_ACCESS_KEY_ID") or ""
+    sk = os.environ.get("AWS_SECRET_ACCESS_KEY") or os.environ.get("R2_SECRET_ACCESS_KEY") or ""
+    st = os.environ.get("AWS_SESSION_TOKEN") or None
+    if ak and sk:
+      return ak.strip(), sk.strip(), (st.strip() if st else None)
+    if os.environ.get("AWS_PROFILE"):
+      try:
+        import botocore.session
+
+        session = botocore.session.get_session()
+        creds = session.get_credentials()
+        if creds is not None:
+          frozen = creds.get_frozen_credentials()
+          return frozen.access_key or "", frozen.secret_key or "", frozen.token
+      except Exception as exc:
+        logger.warning("Failed to load default AWS session credentials: %s", exc)
+    return "", "", None
+
+  def _resolve_signing_region(self, netloc: str) -> str:
+    if self.dynamic_region_from_host:
+      parts = netloc.split(":")[0].split(".")
+      # e.g. ec2.us-west-2.amazonaws.com -> us-west-2
+      if len(parts) >= 4 and parts[0] == self.service and parts[-2] == "amazonaws":
+        return parts[1]
+    return self.region
 
   def clean_headers(self, headers: Dict[str, str]) -> Dict[str, str]:
     return {k: v for k, v in headers.items() if k.lower() not in self.SIGV4_STALE_HEADERS}
 
   def get_headers(self, method: str, url: str, body: Optional[Any] = None) -> Dict[str, str]:
-    ak, sk = self._get_credentials()
+    ak, sk, st = self._get_credentials()
     if not ak or not sk:
       return {}
     try:
@@ -153,10 +195,11 @@ class SigV4AuthProvider(AuthProvider):
       import botocore.config
       import botocore.credentials
 
-      creds = botocore.credentials.Credentials(ak, sk)
-      signer_cls = botocore.auth.S3SigV4Auth if self.service == "s3" else botocore.auth.SigV4Auth
-      signer = signer_cls(creds, self.service, self.region)
+      creds = botocore.credentials.Credentials(ak, sk, st)
       parsed = urllib.parse.urlparse(url)
+      region = self._resolve_signing_region(parsed.netloc)
+      signer_cls = botocore.auth.S3SigV4Auth if self.service == "s3" else botocore.auth.SigV4Auth
+      signer = signer_cls(creds, self.service, region)
       headers = {"Host": parsed.netloc}
 
       is_write_method = method.upper() in {"PUT", "POST", "PATCH"}
@@ -182,20 +225,23 @@ class SigV4AuthProvider(AuthProvider):
       return {}
 
   def get_secrets(self) -> List[str]:
-    ak, sk = self._get_credentials()
+    ak, sk, st = self._get_credentials()
     secrets = []
     if ak and len(ak) >= 4:
       secrets.append(ak)
     if sk and len(sk) >= 4:
       secrets.append(sk)
+    if st and len(st) >= 4:
+      secrets.append(st)
     return secrets
 
 
 class GCSAuthProvider(AuthProvider):
   """Refreshes and injects Google Cloud OAuth2 access tokens on the host."""
 
-  def __init__(self, scopes: Optional[List[str]] = None):
+  def __init__(self, scopes: Optional[List[str]] = None, credentials_file: Optional[str] = None):
     self.scopes = scopes or ["https://www.googleapis.com/auth/devstorage.read_only"]
+    self._credentials_file = credentials_file
     self._credentials = None
     self._auth_request = None
     self._lock = threading.Lock()
@@ -204,7 +250,16 @@ class GCSAuthProvider(AuthProvider):
     if self._credentials is None:
       import google.auth
       import google.auth.transport.requests
-      self._credentials, _ = google.auth.default(scopes=self.scopes)
+
+      if self._credentials_file:
+        from google.oauth2 import service_account
+
+        self._credentials = service_account.Credentials.from_service_account_file(
+          self._credentials_file,
+          scopes=self.scopes,
+        )
+      else:
+        self._credentials, _ = google.auth.default(scopes=self.scopes)
       self._auth_request = google.auth.transport.requests.Request()
 
   def get_headers(self, method: str, url: str, body: Optional[Any] = None) -> Dict[str, str]:

@@ -67,6 +67,18 @@ class RWUrlFilter:
         return True
     return False
 
+  def has_gce_rules(self) -> bool:
+    """Return True if any rule targets or might target Google Compute Engine."""
+    if not self.patterns:
+      return False
+    for pat in self.patterns:
+      pat_lower = pat.lower()
+      if pat == "*" or "gce" in pat_lower or "compute" in pat_lower:
+        return True
+      if "://" not in pat:
+        return True
+    return False
+
   def is_write_allowed(self, prefix: str, subpath: str, target_base_url: str = "") -> bool:
     """Check if writing to prefix + subpath is allowed by any whitelist rule."""
     if not self.patterns:
@@ -77,6 +89,7 @@ class RWUrlFilter:
 
     bucket_name = ""
     obj_path = ""
+    project_name = ""
     if "/b/" in subpath:
       parts = subpath.split("/b/")
       if len(parts) > 1:
@@ -87,32 +100,44 @@ class RWUrlFilter:
           obj_path = b_parts[1]
         else:
           bucket_name = bucket_and_rest.split("/")[0]
+    elif "/projects/" in subpath:
+      proj_parts = subpath.split("/projects/", 1)[1].split("?")[0].split("/", 1)
+      project_name = proj_parts[0]
     elif clean_subpath:
       sub_parts = clean_subpath.split("?")[0].split("/", 1)
       bucket_name = sub_parts[0]
       if len(sub_parts) > 1:
         obj_path = sub_parts[1]
 
+    svc_base = svc.split("-", 1)[0]
     candidates: Set[str] = {
       clean_subpath,
       f"/{svc}/{clean_subpath}",
       f"{svc}://{clean_subpath}",
     }
+    if svc_base != svc:
+      candidates.add(f"/{svc_base}/{clean_subpath}")
+      candidates.add(f"{svc_base}://{clean_subpath}")
+    if project_name:
+      candidates.add(project_name)
+      candidates.add(f"{svc}://{project_name}")
+      if svc_base != svc:
+        candidates.add(f"{svc_base}://{project_name}")
     if bucket_name:
       candidates.add(bucket_name)
       candidates.add(f"{svc}://{bucket_name}")
-      if svc in ("s3", "r2"):
+      if svc_base in ("s3", "r2"):
         candidates.add(f"s3://{bucket_name}")
         candidates.add(f"r2://{bucket_name}")
-      if svc == "gcs":
+      if svc_base == "gcs":
         candidates.add(f"gs://{bucket_name}")
       if obj_path:
         candidates.add(f"{bucket_name}/{obj_path}")
         candidates.add(f"{svc}://{bucket_name}/{obj_path}")
-        if svc in ("s3", "r2"):
+        if svc_base in ("s3", "r2"):
           candidates.add(f"s3://{bucket_name}/{obj_path}")
           candidates.add(f"r2://{bucket_name}/{obj_path}")
-        if svc == "gcs":
+        if svc_base == "gcs":
           candidates.add(f"gs://{bucket_name}/{obj_path}")
     if target_base_url:
       target_clean = target_base_url.rstrip("/")

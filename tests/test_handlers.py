@@ -24,6 +24,7 @@ def test_all_thirteen_handlers_enable_with_env():
     "AWS_SECRET_ACCESS_KEY": "aws-sk",
     "AWS_DEFAULT_REGION": "eu-west-1",
     "ENABLE_GCS_PROXY": "1",
+    "ENABLE_GCE_PROXY": "1",
     "GITHUB_TOKEN": "gh-key",
     "WANDB_API_KEY": "wb-key",
   }
@@ -41,6 +42,10 @@ def test_all_thirteen_handlers_enable_with_env():
     "r2",
     "s3",
     "gcs",
+    "gce",
+    "gcp-billing",
+    "ec2",
+    "aws-pricing",
     "github",
     "github-git",
     "wandb",

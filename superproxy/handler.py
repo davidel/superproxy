@@ -12,6 +12,10 @@ class BadRequestError(Exception):
   """Raised when an incoming request fails handler-level validation."""
 
 
+class ForbiddenError(Exception):
+  """Raised when an incoming request is denied by handler-level policy."""
+
+
 def register(handler_cls):
   """Class decorator to register a handler by NAME."""
   name = handler_cls.NAME
@@ -182,6 +186,16 @@ class Handler:
     return method, url, headers, content
 
 
+_EXTRA_BUILDERS: List[Callable[[Mapping[str, str], Optional[RWUrlFilter]], Tuple[Dict[str, Handler], List[Tuple[str, str]]]]] = []
+
+
+def register_extra_builder(
+  builder: Callable[[Mapping[str, str], Optional[RWUrlFilter]], Tuple[Dict[str, Handler], List[Tuple[str, str]]]],
+) -> None:
+  """Register a builder for dynamically named handlers (e.g. multi-profile/account)."""
+  _EXTRA_BUILDERS.append(builder)
+
+
 def build_registry(
   env: Mapping[str, str],
   rw_filter: Optional[RWUrlFilter] = None,
@@ -195,4 +209,8 @@ def build_registry(
       enabled[name] = instance
     else:
       disabled.append((name, instance.disabled_reason()))
+  for builder in _EXTRA_BUILDERS:
+    extra_enabled, extra_disabled = builder(env, rw_filter)
+    enabled.update(extra_enabled)
+    disabled.extend(extra_disabled)
   return enabled, disabled

@@ -14,7 +14,7 @@ import httpx
 
 import superproxy.handlers
 from superproxy.auth import JsonBodyKeyProvider, SigV4AuthProvider
-from superproxy.handler import BadRequestError, Handler, build_registry
+from superproxy.handler import BadRequestError, ForbiddenError, Handler, build_registry
 from superproxy.policy import (
   BoundedStream,
   RWUrlFilter,
@@ -240,6 +240,9 @@ class SuperProxyHandler(BaseHTTPRequestHandler):
       )
     except BadRequestError as exc:
       self._send_json(400, {"error": str(exc)})
+      return
+    except ForbiddenError as exc:
+      self._send_json(403, {"error": str(exc)})
       return
     except ValueError:
       self._send_json(404, {"error": "not found"})

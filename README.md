@@ -195,6 +195,21 @@ curl -s http://127.0.0.1:9400/tavily/search \
 | `/s3` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` (optional `AWS_DEFAULT_REGION`) | `GET`, `HEAD` (+ writes if allowed) | `AWS_ENDPOINT_URL` |
 | `/gcs` | `GOOGLE_APPLICATION_CREDENTIALS` or `ENABLE_GCS_PROXY=1` | `GET`, `HEAD` (+ writes if allowed) | `STORAGE_EMULATOR_HOST` |
 
+### Cloud Compute & Billing (AWS & GCP)
+
+| Route | Required Env Vars | Allowed Methods / Actions | Container Env Var |
+| :--- | :--- | :--- | :--- |
+| `/ec2` | `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` or `AWS_PROFILE` | `Describe*`, `Get*`, `List*` (+ writes if allowed) | `AWS_ENDPOINT_URL_EC2` |
+| `/aws-pricing` | `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` or `AWS_PROFILE` | `POST` | `AWS_ENDPOINT_URL_PRICING` |
+| `/gce` | `GOOGLE_APPLICATION_CREDENTIALS` or `ENABLE_GCE_PROXY=1` | `GET`, `HEAD` (+ writes if allowed) | `GCE_ENDPOINT` |
+| `/gcp-billing` | `GOOGLE_APPLICATION_CREDENTIALS` or `ENABLE_GCE_PROXY=1` | `GET`, `HEAD` | `GCP_BILLING_ENDPOINT` |
+
+- **AWS multi-region (`/ec2/<region>`)**: Requests to `/ec2` use `AWS_REGION` / `AWS_DEFAULT_REGION` (default `us-east-1`). Requests to `/ec2/<region>` (e.g. `/ec2/us-west-2`) dynamically route and SigV4-sign for that region.
+- **GCP multi-project & multi-region**: `/gce` uses `https://compute.googleapis.com` directly, so project, region, and zone in the URL path work automatically. Note that `google-cloud-*` clients must be configured with `client_options={"api_endpoint": ...}`, `AnonymousCredentials()`, and `transport="rest"` (for `billing_v1`).
+- **Multi-profile & multi-account routes**:
+  - `SUPERPROXY_AWS_PROFILES="dev;team-b=aws-prod"` registers `/ec2-<alias>`, `/aws-pricing-<alias>`, and `/s3-<alias>` per AWS profile.
+  - `SUPERPROXY_GCP_ACCOUNTS="alpha=/path/alpha.json;beta=/path/beta.json"` registers `/gce-<alias>`, `/gcp-billing-<alias>`, and `/gcs-<alias>` per service account JSON file.
+
 ### Developer & Experiment Tracking
 
 | Route | Required Env Vars | Allowed Methods | Container Env Var |
@@ -206,13 +221,13 @@ curl -s http://127.0.0.1:9400/tavily/search \
 
 ## Write Access Policy (`SUPERPROXY_RW_URLS`)
 
-By default, `/s3`, `/r2`, and `/gcs` are **read-only** (`GET`, `HEAD`). To allow
-`PUT`, `POST`, or `DELETE` to specific buckets or prefixes, set
+By default, `/s3`, `/r2`, `/gcs`, `/gce` (`GET`, `HEAD`), and `/ec2` (`Describe*`, `Get*`, `List*`) are **read-only**. To allow
+writes (`PUT`, `POST`, `DELETE`, `PATCH`, or mutating EC2 actions) to specific buckets, projects, or regions, set
 `--rw-urls` or `SUPERPROXY_RW_URLS` (also honors `CHATTY_RW_URLS`) to a
 semicolon-separated list of glob patterns:
 
 ```bash
-SUPERPROXY_RW_URLS="s3://my-outputs/*;r2://scratch-bucket/runs/*;gs://my-gcs-bucket/artifacts/*" \
+SUPERPROXY_RW_URLS="s3://my-outputs/*;r2://scratch-bucket/runs/*;gs://my-gcs-bucket/artifacts/*;gce://my-project/*;ec2://us-west-2/*" \
 superproxy
 ```
 
@@ -232,6 +247,8 @@ Any write targeting a bucket or path not matching the whitelist returns `403`.
 | `--list-handlers` | — | `false` | Print enabled/disabled handlers and exit |
 | — | `SUPERPROXY_CONNECT_TIMEOUT_S` | per-handler (`10.0`) | Override upstream connect/pool timeout (seconds) |
 | — | `SUPERPROXY_READ_TIMEOUT_S` | per-handler (`30.0`–`300.0`) | Override upstream read/write timeout (seconds) |
+| — | `SUPERPROXY_AWS_PROFILES` | *(empty)* | Semicolon-separated `alias` or `alias=profile` entries for multi-profile AWS routes |
+| — | `SUPERPROXY_GCP_ACCOUNTS` | *(empty)* | Semicolon-separated `alias=/path/to/sa.json` entries for multi-account GCP routes |
 
 ---
 
