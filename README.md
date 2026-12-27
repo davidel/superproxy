@@ -206,9 +206,120 @@ curl -s http://127.0.0.1:9400/tavily/search \
 
 - **AWS multi-region (`/ec2/<region>`)**: Requests to `/ec2` use `AWS_REGION` / `AWS_DEFAULT_REGION` (default `us-east-1`). Requests to `/ec2/<region>` (e.g. `/ec2/us-west-2`) dynamically route and SigV4-sign for that region.
 - **GCP multi-project & multi-region**: `/gce` uses `https://compute.googleapis.com` directly, so project, region, and zone in the URL path work automatically. Note that `google-cloud-*` clients must be configured with `client_options={"api_endpoint": ...}`, `AnonymousCredentials()`, and `transport="rest"` (for `billing_v1`).
-- **Multi-profile & multi-account routes**:
-  - `SUPERPROXY_AWS_PROFILES="dev;team-b=aws-prod"` registers `/ec2-<alias>`, `/aws-pricing-<alias>`, and `/s3-<alias>` per AWS profile.
-  - `SUPERPROXY_GCP_ACCOUNTS="alpha=/path/alpha.json;beta=/path/beta.json"` registers `/gce-<alias>`, `/gcp-billing-<alias>`, and `/gcs-<alias>` per service account JSON file.
+- **Multi-profile & multi-account routes**: See [Multi-Profile & Multi-Account Support (AWS & GCP)](#multi-profile--multi-account-support-aws--gcp) below for `SUPERPROXY_AWS_PROFILES` and `SUPERPROXY_GCP_ACCOUNTS`.
+
+### Multi-Profile & Multi-Account Support (AWS & GCP)
+
+When you need to access multiple AWS accounts/roles or multiple GCP service accounts from the same `superproxy` instance, you can expose isolated, per-account route prefixes without putting any credentials inside containers.
+
+#### AWS Multi-Profile (`SUPERPROXY_AWS_PROFILES`)
+
+Set `SUPERPROXY_AWS_PROFILES` to a semicolon-separated list of `alias` or `alias=profile_name` entries:
+
+- **`alias`** (no `=`): uses `alias` as both the route suffix and the AWS profile name in `~/.aws/credentials` / `~/.aws/config`.
+- **`alias=profile_name`**: maps a custom route suffix `alias` to a specific AWS profile `profile_name` (useful if your AWS profile names contain dots, spaces, or uppercase letters).
+- **Alias normalization**: aliases are lowercased and non-`[a-z0-9_-]` characters are converted to `-`.
+
+Each entry registers three routes:
+
+| Registered Route | Equivalent Default Route | Upstream |
+| :--- | :--- | :--- |
+| `/ec2-<alias>` | `/ec2` | `https://ec2.<region>.amazonaws.com` (also supports `/ec2-<alias>/<region>`) |
+| `/aws-pricing-<alias>` | `/aws-pricing` | `https://api.pricing.us-east-1.amazonaws.com` |
+| `/s3-<alias>` | `/s3` | `https://s3.<region>.amazonaws.com` (or `https://s3.amazonaws.com` for `us-east-1`) |
+
+**1. Start `superproxy` on the host** (no default `AWS_ACCESS_KEY_ID` or `AWS_PROFILE` is required if you only want multi-profile routes; `AWS_REGION` / `AWS_DEFAULT_REGION` sets the default region, defaulting to `us-east-1`):
+
+```bash
+SUPERPROXY_AWS_PROFILES="dev;team-b=aws-prod" \
+AWS_DEFAULT_REGION=eu-west-1 \
+superproxy
+```
+
+Verify the registered routes:
+
+```bash
+superproxy --list-handlers
+# Includes: aws-pricing-dev, aws-pricing-team-b, ec2-dev, ec2-team-b, s3-dev, s3-team-b
+```
+
+**2. Call a specific profile from a client or container** using dummy AWS credentials and the profile-specific endpoint URL:
+
+```python
+import boto3
+
+# Uses host AWS profile "dev"
+ec2_dev = boto3.client(
+  "ec2",
+  region_name="us-west-2",
+  endpoint_url="http://127.0.0.1:9400/ec2-dev/us-west-2",
+  aws_access_key_id="dummy",
+  aws_secret_access_key="dummy",
+)
+
+# Uses host AWS profile "aws-prod"
+s3_prod = boto3.client(
+  "s3",
+  region_name="eu-west-1",
+  endpoint_url="http://127.0.0.1:9400/s3-team-b",
+  aws_access_key_id="dummy",
+  aws_secret_access_key="dummy",
+)
+```
+
+Or via AWS CLI / container environment variables:
+
+```bash
+AWS_ENDPOINT_URL_S3=http://host.docker.internal:9400/s3-team-b \
+AWS_ACCESS_KEY_ID=dummy AWS_SECRET_ACCESS_KEY=dummy \
+aws s3 ls s3://my-prod-bucket
+```
+
+#### GCP Multi-Account (`SUPERPROXY_GCP_ACCOUNTS`)
+
+Set `SUPERPROXY_GCP_ACCOUNTS` to a semicolon-separated list of `alias=/path/to/service-account.json` entries (the `=` and path are required for every entry):
+
+Each entry registers three routes authenticated with that service account JSON file:
+
+| Registered Route | Equivalent Default Route | Upstream |
+| :--- | :--- | :--- |
+| `/gce-<alias>` | `/gce` | `https://compute.googleapis.com` |
+| `/gcp-billing-<alias>` | `/gcp-billing` | `https://cloudbilling.googleapis.com` |
+| `/gcs-<alias>` | `/gcs` | `https://storage.googleapis.com` |
+
+**1. Start `superproxy` on the host**:
+
+```bash
+SUPERPROXY_GCP_ACCOUNTS="alpha=/etc/gcp/alpha-sa.json;beta=/etc/gcp/beta-sa.json" \
+superproxy
+```
+
+**2. Call a specific account from a client or container**:
+
+```python
+from google.auth.credentials import AnonymousCredentials
+from google.cloud import compute_v1, storage
+
+# GCS using the "alpha" service account
+gcs_alpha = storage.Client(
+  project="alpha-project",
+  credentials=AnonymousCredentials(),
+  client_options={"api_endpoint": "http://127.0.0.1:9400/gcs-alpha"},
+)
+
+# GCE using the "beta" service account
+gce_beta = compute_v1.InstancesClient(
+  credentials=AnonymousCredentials(),
+  client_options={"api_endpoint": "http://127.0.0.1:9400/gce-beta"},
+)
+```
+
+For `google-cloud-billing`, also pass `transport="rest"` alongside `client_options={"api_endpoint": "http://127.0.0.1:9400/gcp-billing-alpha"}`.
+
+#### Write Policy & Container Env Notes
+
+- **Per-alias vs. shared write rules (`SUPERPROXY_RW_URLS`)**: Write rules can target a specific alias (e.g. `s3-dev://scratch-bucket/*`, `ec2-team-b://us-west-2/*`, `gcs-alpha://artifacts/*`, `gce-beta://beta-project/*`) or use the base scheme (`s3://...`, `ec2://...`, `gs://...`, `gce://...`) to allow writes across all aliases matching that pattern.
+- **`proxy.get_container_env()`**: Because all profiles for a service share the same standard SDK env var name (e.g. `AWS_ENDPOINT_URL_EC2`), `get_container_env()` can only emit one route per variable. When using multiple profiles in a single container, pass explicit `endpoint_url` / `api_endpoint` values in your code or set the endpoint env var per command.
 
 ### Developer & Experiment Tracking
 
